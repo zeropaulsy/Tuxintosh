@@ -64,6 +64,7 @@ class PanelView : public QWidget, private QAbstractNativeEventFilter {
   QRectF pictureRect() const;
   void refreshHostCursor();
   void setHostCursorHidden(bool hidden);
+  void showGuestPointer();
   void pointer(QMouseEvent* event);
   void wheel(float x, float y);
   void key(QKeyEvent* event, bool down);
@@ -114,6 +115,9 @@ class PanelView : public QWidget, private QAbstractNativeEventFilter {
   bool f6Down_ = false;
   bool f5Down_ = false;
   bool hostCursorHidden_ = false;
+  QImage guestPointer_;
+  QPoint guestPointerHot_;
+  bool guestPointerVisible_ = true;
   PanelTiming timing_;
   QElapsedTimer clock_;
   qint64 sampleNs_ = 0, lastPresentNs_ = -1, intervalNs_ = 0;

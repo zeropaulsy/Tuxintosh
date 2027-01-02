@@ -121,6 +121,21 @@ int main(int argc, char** argv) {
     step();
   };
 
+  // A pointer shape split inside its header and its pixels, then followed by a message.
+  {
+    QImage shape; QPoint hot; int shapes = 0;
+    const auto watch = QObject::connect(&link, &PanelLink::pointerShape, &link,
+        [&](const QImage& image, QPoint at, bool visible) { shape = image; hot = at; ++shapes; assert(visible); });
+    const auto message = words({kPanelCursor, 2u | 1u << 16, 0xffff0001u, 1, 0xff000000u, 0x80808080u});
+    send(message.first(9));
+    send(message.sliced(9, 10));
+    assert(!shapes);
+    send(message.sliced(19) + message);
+    assert(shapes == 2 && shape.size() == QSize(2, 1) && hot == QPoint(1, -1));
+    assert(reinterpret_cast<const quint32*>(shape.constBits())[1] == 0x80808080u);
+    QObject::disconnect(watch);
+  }
+
   // Both control and payload boundaries can fall anywhere. No partial
   // image may be published, including when a second head follows it.
   const bool direct = !qEnvironmentVariableIntValue("TUX_PANEL_BUFFERED");

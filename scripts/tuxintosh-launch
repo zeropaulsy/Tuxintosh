@@ -953,6 +953,9 @@ def main():
     parser.add_argument("--unpaced", "--uncapped", action="store_true", help="skip display and transport waits for benchmarks, keeping --rate as the virtual clock")
     parser.add_argument("--size", type=parse_panel_size, default=None, metavar="WxH",
                         help="guest display size (default: match launch monitor, else 1920x1080)")
+    parser.add_argument("--linux-pointer", action=argparse.BooleanOptionalAction,
+                        default=os.environ.get("TUX_LINUX_POINTER") == "1",
+                        help="let Linux draw the mouse pointer, without waiting for a Mac frame (experimental)")
     parser.add_argument("--primary", help="primary connector arranged by the Tuxintosh login")
     parser.add_argument("--secondary", help="adjacent connector arranged by the Tuxintosh login")
     args = parser.parse_args()
@@ -1090,6 +1093,39 @@ def configure_panel_gl(env):
         env["QT_XCB_GL_INTEGRATION"] = "xcb_egl"
 
 
+def set_mac_pointer(root, hidden):
+    """Choose who draws the pointer. Use only while the Mac is stopped.
+
+    Setup makes WindowServer draw it into the picture (CAUseSWCursor). Change
+    only that key, where setup wrote it, and only when it differs.
+    """
+    for name in ("Library/Preferences/.GlobalPreferences.plist",
+                 "private/var/empty/Library/Preferences/.GlobalPreferences.plist",
+                 "Library/Preferences/com.apple.windowserver.plist"):
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            continue
+        raw = path.read_bytes()
+        prefs = plistlib.loads(raw)
+        if not isinstance(prefs, dict) or prefs.get("CAUseSWCursor") is not hidden:
+            continue
+        prefs["CAUseSWCursor"] = not hidden
+        fmt = plistlib.FMT_BINARY if raw.startswith(b"bplist") else plistlib.FMT_XML
+        fd, staged = tempfile.mkstemp(prefix=".tux-pointer-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as out:
+                out.write(plistlib.dumps(prefs, fmt=fmt, sort_keys=False))
+                out.flush()
+                os.fsync(out.fileno())
+            # Guest ownership is kept in extended attributes.
+            shutil.copystat(path, staged)
+            os.replace(staged, path)
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(staged)
+            raise
+
+
 def run_desktop(args, monitor, lock, previous):
     # A dedicated login can outlive its XWayland display. Keep XCB for
     # relative input and permit Qt to use that login's Wayland compositor
@@ -1108,6 +1144,14 @@ def run_desktop(args, monitor, lock, previous):
                 "TUX_PANEL_TIMING_SOCKET"):
         env.pop(key, None)
     env.pop("APFELKERN_SOFTWARE", None)
+    linux_pointer = args.linux_pointer and not args.secondary
+    if args.linux_pointer and not linux_pointer:
+        note("--linux-pointer supports one display. Using the Mac pointer.")
+    env["TUX_LINUX_POINTER"] = "1" if linux_pointer else "0"
+    try:
+        set_mac_pointer(DEFAULT_ROOT, linux_pointer)
+    except (OSError, ValueError, plistlib.InvalidFileException) as exc:
+        note(f"Mac pointer setting unchanged: {exc}")
     if not (DEFAULT_ROOT / "sbin/launchd").is_file():
         env["TUX_SETUP_ROOT"] = str(DEFAULT_ROOT)
     else:

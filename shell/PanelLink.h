@@ -84,6 +84,8 @@ class PanelLink : public QObject {
   void patch(QSize canvas, QRect area, QByteArrayView bytes, bool secondary);
   void power(bool on, quint32 refreshHz);
   void relativeAvailable();
+  // The guest's pointer, for --linux-pointer. The hot spot is in image pixels.
+  void pointerShape(const QImage& image, QPoint hot, bool visible);
   void connectedChanged(bool connected);
 
  private:

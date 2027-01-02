@@ -211,6 +211,13 @@ bool requestScreenshot(quint32 usage, bool control) {
 
 }  // namespace
 
+// --linux-pointer: the host draws the pointer, without waiting for a guest frame.
+// It must follow the guest's position, so this also selects absolute input.
+static bool linuxPointer() { return qEnvironmentVariableIntValue("TUX_LINUX_POINTER"); }
+static bool absoluteMouse() {
+  return linuxPointer() || qEnvironmentVariableIntValue("TUX_ABSOLUTE_MOUSE");
+}
+
 PanelView::PanelView(PanelLink* link, bool unpaced, QWidget* parent, PanelView* primary)
     : QWidget(parent), peer_(primary), secondary_(primary != nullptr), unpaced_(unpaced), link_(link) {
   if (primary) {
@@ -238,6 +245,12 @@ PanelView::PanelView(PanelLink* link, bool unpaced, QWidget* parent, PanelView* 
     else if (capture_.keyStillDown(f6Scan_)) finishHold();
   });
   connect(link_, &PanelLink::relativeAvailable, this, &PanelView::startRelative);
+  connect(link_, &PanelLink::pointerShape, this, [this](const QImage& image, QPoint hot, bool visible) {
+    guestPointer_ = image;
+    guestPointerHot_ = hot;
+    guestPointerVisible_ = visible;
+    if (linuxPointer()) showGuestPointer();
+  });
   missionTimer_.setSingleShot(true);
   missionTimer_.setTimerType(Qt::PreciseTimer);
   connect(&missionTimer_, &QTimer::timeout, this, &PanelView::advanceMissionControl);
@@ -501,8 +514,27 @@ QRectF PanelView::pictureRect() const {
 void PanelView::setHostCursorHidden(bool hidden) {
   if (hostCursorHidden_ == hidden) return;
   hostCursorHidden_ = hidden;
-  if (hidden) setCursor(Qt::BlankCursor);
+  if (hidden && linuxPointer()) showGuestPointer();
+  else if (hidden) setCursor(Qt::BlankCursor);
   else unsetCursor();
+}
+
+// Over the picture, the host's pointer takes the guest's shape. Until the
+// guest has sent one it stays an arrow, so there is always a pointer.
+void PanelView::showGuestPointer() {
+  if (!hostCursorHidden_) return;
+  if (!guestPointerVisible_) { setCursor(Qt::BlankCursor); return; }
+  if (guestPointer_.isNull()) { unsetCursor(); return; }
+  const QRectF r = pictureRect();
+  const double scale = image_.isNull() || r.isEmpty() ? 1 : r.width() / image_.width();
+  const double dpr = devicePixelRatioF();
+  QImage shape = guestPointer_;
+  if (qAbs(scale * dpr - 1) > 0.01)
+    shape = shape.scaled((QSizeF(shape.size()) * scale * dpr).toSize().expandedTo({1, 1}),
+                         Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+  QPixmap pixmap = QPixmap::fromImage(shape);
+  pixmap.setDevicePixelRatio(dpr);
+  setCursor(QCursor(pixmap, qRound(guestPointerHot_.x() * scale), qRound(guestPointerHot_.y() * scale)));
 }
 
 bool PanelView::desktopActive() const {
@@ -857,7 +889,7 @@ void PanelView::acquireInput() {
     captureTimer_.start(120);
     return;
   }
-  const bool relative = link_->supportsRelative() && !qEnvironmentVariableIntValue("TUX_ABSOLUTE_MOUSE");
+  const bool relative = link_->supportsRelative() && !absoluteMouse();
   if ((peer_ && peer_->capture_.active()) || !capture_.begin(this, !peer_ || relative)) {
     if (++grabAttempts_ < 10) captureTimer_.start(120);
     else captureNotice(tr("Input capture unavailable  ·  Tap F6 to retry"));
@@ -883,7 +915,7 @@ void PanelView::acquireInput() {
 void PanelView::startRelative() {
   // Negotiation can arrive after the first frame and auto-grab.
   if (!capture_.active() || relative_->guestActive() || !link_->supportsRelative() ||
-      qEnvironmentVariableIntValue("TUX_ABSOLUTE_MOUSE")) return;
+      absoluteMouse()) return;
   relative_->startGuest([this](double dx, double dy) {
     if (link_->useHostMotion()) {
       // Map a desktop pixel to the same distance in the guest

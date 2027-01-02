@@ -154,6 +154,17 @@ int main(int argc, char**) {
     rectangle(i, 0,1,1,1,421+i);
     assert(reads[i] == before + 2);
   }
+  // The guest's pointer goes only to a client that asks, and only when it changes.
+  const uint32_t shape[2] = {0xff000000, 0x80808080};
+  set_pointer(shape, 2, 1, 1, -1, true);
+  const uint32_t ask[5] = {kPanelBgrx, 0, kPanelCursor, 0, 0};
+  assert(write_all(fd, ask, sizeof ask));
+  assert(header() == kPanelCursor && words[1] == (2u | 1u << 16) && words[2] == 0xffff0001 && words[3] == 1);
+  uint32_t drawn[2];
+  assert(read_all(fd, drawn, sizeof drawn) && !memcmp(drawn, shape, sizeof shape));
+  assert(write_all(fd, query, sizeof query));
+  assert(header() == kPanelRelative);
+  puts("OK guest pointer shape on request");
   puts("OK control replies, independent screen updates and final-frame readback retry");
 
   // Backpressure both frame senders with a small socket. Headers, control

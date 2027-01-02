@@ -51,8 +51,13 @@ enum {
   kPanelPointer = 0x52504449, // 'IDPR'
   kPanelRelative = 0x4D524449, // 'IDRM'
   kPanelMotion = 0x4D444449,  // 'IDDM' (48 bytes, client to server)
+  // 'IDCU': the guest's pointer for a host that draws it. Sent only to a client that asked
+  // with IDBX 0, IDCU. Width | height << 16, hot x | y << 16, visible, then that many
+  // premultiplied BGRA pixels.
+  kPanelCursor = 0x55434449,
 };
 
+enum { kPanelMaxCursor = 256 };
 enum { kPanelServerHeader = 16, kPanelClientMessage = 20, kPanelMotionMessage = 48 };
 // The same range as ikernel --refresh. Older RGBA clients keep their 30 fps limit.
 enum { kPanelMinHz = 10, kPanelDefaultHz = 60, kPanelMaxHz = 300, kPanelLegacyFps = 30 };

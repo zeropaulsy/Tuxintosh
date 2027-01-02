@@ -107,6 +107,18 @@ bool PanelLink::beginMessage() {
   if (got < kPanelServerHeader) return false;
   quint32 h[4];
   qFromLittleEndian<quint32>(header, 4, h);
+  if (h[0] == kPanelCursor) {
+    const int width = h[1] & 0xffff, height = h[1] >> 16;
+    if (!queriedRelative_ || !width || !height || width > kPanelMaxCursor ||
+        height > kPanelMaxCursor || h[3] > 1) { socket_.abort(); return false; }
+    const qint64 bytes = qint64(width) * height * 4;
+    if (socket_.bytesAvailable() < kPanelServerHeader + bytes) return false;
+    QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
+    if (image.isNull() || socket_.skip(kPanelServerHeader) != kPanelServerHeader ||
+        socket_.read(reinterpret_cast<char*>(image.bits()), bytes) != bytes) { socket_.abort(); return false; }
+    emit pointerShape(image, QPoint(qint16(h[2] & 0xffff), qint16(h[2] >> 16)), h[3]);
+    return true;
+  }
   const bool alternate = h[0] == panel_ipc::primaryAlt || h[0] == panel_ipc::secondaryAlt;
   const bool shared = alternate || h[0] == panel_ipc::primary || h[0] == panel_ipc::secondary;
   if (shared && (!shared_ || !shared_->mapping.pixels || !negotiated_ ||
@@ -180,6 +192,10 @@ bool PanelLink::beginMessage() {
         const quint32 query[5] = {kPanelBgrx, 0, kPanelRelative, 0, 0};
         send(query);
         queriedRelative_ = true;
+        if (qEnvironmentVariableIntValue("TUX_LINUX_POINTER")) {
+          const quint32 pointer[5] = {kPanelBgrx, 0, kPanelCursor, 0, 0};
+          send(pointer);
+        }
       }
       emit power(h[1] != 0, h[2]);
     } else if (h[0] == kPanelRelative && queriedRelative_ && !relative_ && h[1] == 1 && !h[3]) {

@@ -2906,6 +2906,68 @@ void intel_vbl(uint64_t page) {
   __atomic_store_n(&data[8], at, __ATOMIC_RELEASE);
 }
 
+// Tuxintosh: --linux-pointer. The panel draws the pointer, as a card's cursor plane would.
+// The offsets are StdFBShmem_t's (IOFramebufferShared.h) and the state changes are those of
+// IOFramebuffer.cpp: cursorShow counts hides, and moving ends an "obscured" hide.
+bool linux_pointer() {
+  static const bool on = [] {
+    const char* v = getenv("TUX_LINUX_POINTER");
+    return v && !strcmp(v, "1");
+  }();
+  return on;
+}
+constexpr size_t kCursorShow = 8, kCursorObscured = 9, kCursorLoc = 28, kCursorCapable = 200,
+                 kCursorActive = 201, kCursorSize = 204, kCursorSpot = 220, kCursorPixels = 236;
+
+void fb_cursor(uint8_t* m, uint64_t bytes, uint32_t width, uint32_t height) {
+  static uint32_t moves = 0;
+  static std::vector<uint8_t> last, now;
+  const bool active = __atomic_load_n(m + kCursorActive, __ATOMIC_RELAXED) != 0;
+  auto* lock = reinterpret_cast<int32_t*>(m);
+  int32_t open = 0;
+  // WindowServer holds this while it replaces the picture. Look again at the next tick.
+  if (!__atomic_compare_exchange_n(lock, &open, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+  float x = 0, y = 0;
+  const uint32_t seen = hostlink::pointer_at(&x, &y);
+  if (active && seen != moves) {
+    int16_t bounds[4];
+    memcpy(bounds, m + 48, sizeof bounds);
+    const int16_t at[2] = {
+        static_cast<int16_t>(bounds[0] + std::min(x * width, static_cast<float>(width - 1))),
+        static_cast<int16_t>(bounds[2] + std::min(y * height, static_cast<float>(height - 1)))};
+    memcpy(m + kCursorLoc, at, sizeof at);
+    if (m[kCursorObscured]) {
+      m[kCursorObscured] = 0;
+      if (m[kCursorShow]) --m[kCursorShow];
+    }
+  }
+  moves = seen;
+  uint16_t size[2];
+  int16_t spot[2];
+  memcpy(size, m + kCursorSize, sizeof size);
+  memcpy(spot, m + kCursorSpot, sizeof spot);
+  const size_t pixels = size_t{size[0]} * size[1] * 4;
+  const bool valid = size[0] && size[1] && size[0] <= 256 && size[1] <= 256 && kCursorPixels + pixels <= bytes;
+  // While WindowServer draws the pointer itself, it keeps one hide of this plane.
+  const bool visible = m[kCursorShow] <= (active ? 0 : 1);
+  if (valid) {
+    now.assign(m + kCursorSize, m + kCursorSize + 4);
+    now.insert(now.end(), m + kCursorSpot, m + kCursorSpot + 4);
+    now.push_back(visible);
+    now.push_back(active);
+    now.insert(now.end(), m + kCursorPixels, m + kCursorPixels + pixels);
+  }
+  const unsigned show = m[kCursorShow], obscured = m[kCursorObscured];
+  __atomic_store_n(lock, 0, __ATOMIC_RELEASE);
+  if (!valid || now == last) return;
+  last = now;
+  std::vector<uint32_t> image(pixels / 4);
+  memcpy(image.data(), now.data() + 10, pixels);
+  hostlink::set_pointer(image.data(), size[0], size[1], spot[0], spot[1], visible);
+  ILOG(kFrames, "pointer: %ux%u hot %d,%d visible %d active %d show %u obscured %u", size[0], size[1],
+       spot[0], spot[1], visible, active, show, obscured);
+}
+
 void* fb_watch(void* opaque) {
   const unsigned head = static_cast<Framebuffer*>(opaque) == &g_framebuffers[1] ? 1u : 0u;
   // Align wakeups directly to intel_vbl()'s commpage::absolute_time() grid
@@ -2936,6 +2998,11 @@ void* fb_watch(void* opaque) {
     }
     ++next_abs_tick;
     intel_vbl(g_vbl_page[head].load(std::memory_order_relaxed));
+    if (!head && linux_pointer()) {
+      if (const uint64_t page = g_vbl_page[0].load(std::memory_order_relaxed))
+        fb_cursor(reinterpret_cast<uint8_t*>(page), g_framebuffers[0].cursor_bytes,
+                  g_framebuffers[0].width, g_framebuffers[0].height);
+    }
     if (!g_intel_scanout[head].load(std::memory_order_relaxed)) hostlink::changed(false, head);
   }
   return nullptr;
@@ -3016,6 +3083,10 @@ int32_t fb_method(const Node& n, uint32_t selector, const std::vector<uint64_t>&
       const uint32_t version = static_cast<uint32_t>(in[0]), size = static_cast<uint32_t>(bytes);
       memcpy(m + kVersion, &version, 4);
       memcpy(m + kStructSize, &size, 4);
+      if (!head && linux_pointer() && gpu::compositor()) {
+        m[kCursorShow] = 1;
+        m[kCursorCapable] = 1;
+      }
       if (gpu::compositor()) {
         intel_vbl(fb.cursor);
         g_vbl_page[head].store(fb.cursor);
@@ -3095,6 +3166,11 @@ int32_t fb_method(const Node& n, uint32_t selector, const std::vector<uint64_t>&
       }
       return 0;
     }
+    case 10:  // Tuxintosh: IOFramebuffer::extSetNewCursor. The caller holds the cursor's lock.
+      if (head || !linux_pointer() || !fb.cursor || !gpu::compositor()) return 0;
+      if (in.size() < 3 || in[0] || in[2] || in[1] >= 32) return kIOReturnBadArgument;
+      __atomic_store_n(reinterpret_cast<uint8_t*>(fb.cursor) + kCursorActive, 1, __ATOMIC_RELEASE);
+      return 0;
     case 17:  // validate a detailed timing: the card has one timing
       return kIOReturnUnsupported;
     default:  // the rest sets something of a real card's (a mode, the gamma, the cursor)

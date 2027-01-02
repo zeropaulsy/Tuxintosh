@@ -113,7 +113,8 @@ bundle = api["DEFAULT_ROOT"] / "System/Library/Extensions" / api["BUNDLE"] / "Co
 bundle.mkdir(parents=True)
 (bundle / "reims-graphics").touch()
 args = types.SimpleNamespace(display_only=False, software=False, gpu="auto", primary=None, secondary=None,
-                             size="1920x1080", rate=72, diagnostic=False)
+                             size="1920x1080", rate=72, diagnostic=False,
+                             linux_pointer=False)
 assert worker(args, None, open("lock","a")) == 77
 """
         with tempfile.TemporaryDirectory() as tmp:

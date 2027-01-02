@@ -183,6 +183,26 @@ class PanelInputTest : public QObject {
     QVERIFY(!QApplication::overrideCursor());
   }
 
+  void linuxPointerSwitch() {
+    qputenv("TUX_LINUX_POINTER", "1");
+    const auto restore = qScopeGuard([] { qunsetenv("TUX_LINUX_POINTER"); });
+    Fixture f;
+    f.view.setFrame(picture());
+    f.moveTo({240, 180});
+    QVERIFY(f.view.cursor().shape() != Qt::BlankCursor);
+    QImage shape(28, 40, QImage::Format_ARGB32_Premultiplied);
+    shape.fill(Qt::black);
+    emit f.link.pointerShape(shape, {5, 6}, true);
+    QCOMPARE(f.view.cursor().shape(), Qt::BitmapCursor);
+    emit f.link.pointerShape(shape, {5, 6}, false);
+    QCOMPARE(f.view.cursor().shape(), Qt::BlankCursor);
+    f.moveTo({240, 15});  // letterbox: the ordinary pointer
+    QCOMPARE(f.view.cursor().shape(), Qt::ArrowCursor);
+    f.moveTo({240, 180});
+    emit f.link.pointerShape(shape, {5, 6}, true);
+    QCOMPARE(f.view.cursor().shape(), Qt::BitmapCursor);
+  }
+
   void toggleAndRepeat() {
     Fixture f;
     f.view.setFrame(picture());

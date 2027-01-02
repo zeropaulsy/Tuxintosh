@@ -93,6 +93,14 @@ void changed(bool by_host, unsigned head, bool early) {
   assert(!by_host && head <= 1);
   if (early) assert(g_early_readback);
 }
+static unsigned shapes, moved;
+static bool shown;
+void set_pointer(const uint32_t* pixels, uint16_t w, uint16_t h, int16_t x, int16_t y, bool visible) {
+  assert(w == 2 && h == 1 && x == 1 && y == 0 && pixels[1] == 0x80808080);
+  shown = visible;
+  ++shapes;
+}
+uint32_t pointer_at(float* x, float* y) { *x = 0.5f; *y = 1; return moved; }
 bool g_unpaced = false;
 bool g_dual_panel;
 int g_refresh_hz = 72;
@@ -100,8 +108,52 @@ int g_refresh_hz = 72;
 }
 using namespace idroid;
 using namespace idroid::iokit;
+// The shared pointer as WindowServer leaves it, and what the panel is told.
+static void pointer_plane() {
+  alignas(8) uint8_t m[256] = {};
+  const int16_t bounds[4] = {0, 100, 0, 50}, spot[2] = {1, 0};
+  const uint16_t size[2] = {2, 1};
+  const uint32_t pixels[2] = {0xff000000, 0x80808080};
+  auto tick = [&] { fb_cursor(m, sizeof m, 100, 50); };
+  memcpy(m + 48, bounds, sizeof bounds);
+  m[kCursorShow] = 1;
+  tick();
+  assert(!hostlink::shapes);  // no picture yet
+  memcpy(m + kCursorSize, size, sizeof size);
+  memcpy(m + kCursorSpot, spot, sizeof spot);
+  memcpy(m + kCursorPixels, pixels, sizeof pixels);
+  m[0] = 1;
+  tick();
+  assert(!hostlink::shapes && m[0] == 1);  // WindowServer holds the lock
+  m[0] = 0;
+  tick();
+  tick();
+  assert(hostlink::shapes == 1 && hostlink::shown && !m[0]);  // drawn by WindowServer, told once
+  m[kCursorActive] = 1;
+  tick();
+  assert(hostlink::shapes == 2 && !hostlink::shown);
+  m[kCursorShow] = 0;
+  tick();
+  assert(hostlink::shapes == 3 && hostlink::shown);
+  m[kCursorShow] = m[kCursorObscured] = 1;  // typing
+  tick();
+  assert(hostlink::shapes == 4 && !hostlink::shown);
+  ++hostlink::moved;
+  tick();
+  int16_t at[2];
+  memcpy(at, m + kCursorLoc, sizeof at);
+  assert(hostlink::shapes == 5 && hostlink::shown && !m[kCursorShow] && !m[kCursorObscured]);
+  assert(at[0] == 50 && at[1] == 49);
+  const uint16_t huge[2] = {256, 256};
+  memcpy(m + kCursorSize, huge, sizeof huge);
+  tick();
+  assert(hostlink::shapes == 5);  // larger than the shared memory
+  puts("OK pointer shape, hide count, typing and movement");
+}
+
 int main(int argc, char** argv) {
   alarm(5);
+  pointer_plane();
   intel_display::Shared shared{};
   intel_display::shared = &shared;
   const bool dual = argc > 1;

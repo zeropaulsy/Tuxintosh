@@ -102,6 +102,10 @@ uint32_t g_host_changes[2] = {};  // those of pictures the GPU's host shows itse
 std::atomic<bool (*)(Picture*, unsigned)> g_scanout_lock[2]{};
 std::atomic<void (*)()> g_scanout_unlock[2]{};
 bool g_power = true;
+std::vector<uint32_t> g_pointer;  // IDCU header, then pixels (under g_lock)
+uint32_t g_pointer_seq = 0;
+std::atomic<uint64_t> g_pointer_pos{0};
+std::atomic<uint32_t> g_pointer_moves{0};
 uint32_t g_sensor_us[kSensors + 1] = {};  // by Sensor: how often iOS wants its samples, 0 none (under g_lock)
 #ifdef __x86_64__
 // Only the first negotiated GPU connection may borrow the device slots.
@@ -116,6 +120,7 @@ struct PanelClient {
   std::atomic<uint32_t> right_epoch{0};
   bool gone = false;  // its connection ended (under g_lock)
   bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
+  bool pointer = false;  // Tuxintosh: it draws the guest's pointer itself (under g_lock)
   bool relative_query = false;  // Tuxintosh: reply from the sender thread, between frames
   bool bgrx = false;  // Tuxintosh: this connection requested native updates (under g_lock)
   bool dual = false;  // Only negotiated clients receive the right display.
@@ -216,6 +221,9 @@ void* touch_main(void* arg) {
         if (w[3] > 1 || (in.a & ~7u) || !(in.x >= -65535 && in.x <= 65535 &&
                                       in.y >= -65535 && in.y <= 65535)) continue;
         in.b = 1 + w[3];
+      } else if (in.x >= 0 && in.x <= 1 && in.y >= 0 && in.y <= 1) {
+        g_pointer_pos.store(uint64_t{w[0]} << 32 | w[1], std::memory_order_relaxed);
+        g_pointer_moves.fetch_add(1, std::memory_order_release);
       }
       in.time_ns = at;
     } else if (magic == kWheelMagic) {
@@ -250,6 +258,11 @@ void* touch_main(void* arg) {
       } else if (!w[0] && w[1] == kPanelRelative && !w[2] && !w[3]) {
         pthread_mutex_lock(&g_lock);
         client->relative_query = true;
+        pthread_cond_broadcast(&g_cond);
+        pthread_mutex_unlock(&g_lock);
+      } else if (!w[0] && w[1] == kPanelCursor && !w[2] && !w[3]) {
+        pthread_mutex_lock(&g_lock);
+        client->pointer = true;
         pthread_cond_broadcast(&g_cond);
         pthread_mutex_unlock(&g_lock);
       } else if (w[0] == 1 && (!w[1] || w[1] == kPanelBgrx2) && !w[2] && !w[3]) {
@@ -532,6 +545,8 @@ void* serve_client(void* arg) {
   }
   PanelPacer pacer;
   int sent_power = -1;
+  uint32_t sent_pointer = 0;
+  auto pointer_changed = [&]() { return client.pointer && sent_pointer != g_pointer_seq; };
   uint32_t sent_sensor_us[kSensors + 1] = {};  // a new client samples nothing
   auto sensor_changed = [&]() {
     for (int s = 1; s <= kSensors; ++s)
@@ -541,7 +556,7 @@ void* serve_client(void* arg) {
   while (true) {
     uint32_t hdr[4] = {};
     pthread_mutex_lock(&g_lock);
-    while (!client.gone && !client.relative_query && !senders[0].pending() &&
+    while (!client.gone && !client.relative_query && !pointer_changed() && !senders[0].pending() &&
            !senders[1].pending() && sent_power == g_power && !sensor_changed())
       pthread_cond_wait(&g_cond, &g_lock);
     const bool gone = client.gone;
@@ -568,6 +583,14 @@ void* serve_client(void* arg) {
       hdr[0] = kSensorRateMagic;
       hdr[1] = static_cast<uint32_t>(sensor);
       hdr[2] = g_sensor_us[sensor];
+    }
+    if (!gone && !power_changed && !relative_reply && !sensor && pointer_changed()) {
+      sent_pointer = g_pointer_seq;
+      const std::vector<uint32_t> message = g_pointer;
+      pthread_mutex_unlock(&g_lock);
+      std::lock_guard<std::mutex> write(client.wire);
+      if (!write_all(fd, message.data(), message.size() * 4)) break;
+      continue;
     }
     if (gone || power_changed || relative_reply || sensor) {
       pthread_mutex_unlock(&g_lock);
@@ -1578,6 +1601,31 @@ void set_scanout(bool (*lock)(Picture*, unsigned), void (*unlock)(), unsigned he
   if (head > 1) return;
   g_scanout_unlock[head].store(unlock);
   g_scanout_lock[head].store(lock);
+}
+
+void set_pointer(const uint32_t* pixels, uint16_t width, uint16_t height, int16_t hot_x,
+                 int16_t hot_y, bool visible) {
+  if (!width || !height || width > kPanelMaxCursor || height > kPanelMaxCursor) return;
+  std::vector<uint32_t> message(4 + size_t{width} * height);
+  message[0] = kPanelCursor;
+  message[1] = width | uint32_t{height} << 16;
+  message[2] = static_cast<uint16_t>(hot_x) | uint32_t{static_cast<uint16_t>(hot_y)} << 16;
+  message[3] = visible;
+  memcpy(message.data() + 4, pixels, (message.size() - 4) * 4);
+  pthread_mutex_lock(&g_lock);
+  g_pointer.swap(message);
+  ++g_pointer_seq;
+  pthread_cond_broadcast(&g_cond);
+  pthread_mutex_unlock(&g_lock);
+}
+
+uint32_t pointer_at(float* x, float* y) {
+  const uint32_t moves = g_pointer_moves.load(std::memory_order_acquire);
+  const uint64_t pos = g_pointer_pos.load(std::memory_order_relaxed);
+  const uint32_t w[2] = {static_cast<uint32_t>(pos >> 32), static_cast<uint32_t>(pos)};
+  memcpy(x, &w[0], 4);
+  memcpy(y, &w[1], 4);
+  return moves;
 }
 
 void changed(bool shown_by_host, unsigned head, bool early_flip) {

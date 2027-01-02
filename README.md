@@ -81,6 +81,8 @@ Mobile or Apple Silicon builds are outside this workflow. Keep the checkout beca
 
 The app opens on the monitor under the pointer where possible. If it cannot read the active mode, it requests 1920×1080 at 72 Hz. Override the guest mode for a single launch with `./scripts/tuxintosh-launch --size 1920x1080 --rate 60`. These options leave physical display timings alone.
 
+`--linux-pointer` (experimental) lets Linux draw the mouse pointer, so it does not wait for a Mac frame. It takes the Mac pointer's shape and works with a single display. The launcher changes the `CAUseSWCursor` preference in the Mac for this and restores it on the next launch without the option. Games that lock the pointer may not work with it.
+
 The launcher prefers the boot GPU among supported render nodes, breaking ties in favor of NVIDIA. Use `./scripts/tuxintosh-launch --gpu amd`, `--gpu intel` or `--gpu nvidia` to choose a driver. Use `TUXINTOSH_RENDER_NODE=/dev/dri/renderD128` to select a specific card after checking its node. The [Linux app bridge](desktop/portal/) needs read and write access to that node. On NVIDIA systems with only `/dev/nvidiactl`, Metal may still work without the bridge.
 
 ### 2. Add graphics and audio to an existing installation

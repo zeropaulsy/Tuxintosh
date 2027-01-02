@@ -26,10 +26,11 @@ class PanelEgl(unittest.TestCase):
             settings = dict(source, TUX_EARLY_READBACK="0") if mode == "opt-out" else source
             args = SimpleNamespace(display_only=mode == "display-only", software=False, gpu="auto",
                                    rate=rate, unpaced=False, size="2560x1440", diagnostic=False,
-                                   secondary=None, apps_only=mode == "apps-only")
+                                   secondary=None, apps_only=mode == "apps-only",
+                                   linux_pointer=False)
             start = Mock(side_effect=RuntimeError() if mode == "gpu-failed" else None)
             with (self.subTest(mode=mode, rate=rate), patch.dict(os.environ, settings, clear=True),
-                  patch.dict(run.__globals__, signal=Mock(), note=Mock(), desktop_scope=Mock(),
+                  patch.dict(run.__globals__, set_mac_pointer=Mock(), signal=Mock(), note=Mock(), desktop_scope=Mock(),
                              select_gpu=Mock(return_value=gpu), begin_gpu=start, stop=Mock(),
                              default_pages=Mock(return_value=True), SCRATCH=Mock()),
                   patch.object(Path, "is_file", lambda p: p.name == "reims-graphics"),

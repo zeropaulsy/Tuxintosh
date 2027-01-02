@@ -282,6 +282,12 @@ void set_scanout(bool (*lock)(Picture*, unsigned), void (*unlock)(), unsigned he
 // An early Intel flip has already used this head's readback slot.
 void changed(bool shown_by_host = false, unsigned head = 0, bool early_flip = false);
 
+// Tuxintosh: the guest's pointer, for a panel client that draws it itself.
+void set_pointer(const uint32_t* pixels, uint16_t width, uint16_t height, int16_t hot_x,
+                 int16_t hot_y, bool visible);
+// The latest absolute position (0..1) a panel client sent, and how many have arrived.
+uint32_t pointer_at(float* x, float* y);
+
 // Opens the speaker (kAudioDevice in devfs): the descriptor the guest writes to, with
 // O_CLOEXEC if asked. Writes never wait. -1 with errno on failure.
 inline constexpr char kAudioDevice[] = "/dev/idroid-audio";
